@@ -1,0 +1,9 @@
+# Build do PlatformIO
+.pio/
+
+# Configuracoes locais do VS Code
+.vscode/
+
+# Senhas: nunca versionar (use os arquivos *.example como modelo)
+include/secrets.h
+secrets.ini
