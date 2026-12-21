@@ -3,7 +3,7 @@
 #pragma once
 
 #include <Arduino.h>
-#include <WebServer.h>
+#include <ESPAsyncWebServer.h>
 
 void iniciarRegistro();
 bool relogioOk();
@@ -14,7 +14,7 @@ String horaAtual();  // ex.: "21/12 19:50", ou "" se o relogio nao sincronizou
 void verificarMinuto();
 void acumularLeitura(float temperatura, float umidade, const char* qualidade);
 
-// Rotas web
-void rotaHistorico(WebServer& servidor);  // GET /historico  -> ontem + hoje (CSV)
-void rotaArquivos(WebServer& servidor);   // GET /arquivos   -> lista de dias (JSON)
-void rotaCsv(WebServer& servidor);        // GET /csv?d=AAAA-MM-DD -> baixa um dia
+// Rotas web (servidor assincrono)
+void rotaHistorico(AsyncWebServerRequest* req);  // GET /historico  -> ontem + hoje (CSV)
+void rotaArquivos(AsyncWebServerRequest* req);   // GET /arquivos   -> lista de dias (JSON)
+void rotaCsv(AsyncWebServerRequest* req);        // GET /csv?d=AAAA-MM-DD -> baixa um dia
