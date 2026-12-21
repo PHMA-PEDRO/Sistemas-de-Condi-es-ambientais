@@ -112,9 +112,12 @@ void verificarMinuto() {
   time_t agora = time(nullptr);
   int minuto = horaLocal(agora).tm_min;
 
-  if (minutoAtual == -1) {  // primeira vez com relogio ok: comeca do zero
+  if (minutoAtual == -1) {  // primeira vez com relogio ok: descarta o que veio antes
     minutoAtual = minuto;
+    somaTemp = 0;
+    somaUmid = 0;
     qtdLeituras = 0;
+    qualidadeMinuto = "ok";
     return;
   }
   if (minuto == minutoAtual) return;
@@ -138,10 +141,19 @@ void acumularLeitura(float temperatura, float umidade, const char* qualidade) {
   if (strcmp(qualidade, "ok") != 0) qualidadeMinuto = qualidade;
 }
 
-// Envia um dia como linhas "AAAA-MM-DD HH:MM,temp,umid,qualidade"
-static void enviarDia(WebServer& servidor, time_t quando) {
+// Limite para enviar o historico: um navegador lento ou travado nao pode
+// prender o ESP32 (pararia as leituras e acionaria o watchdog).
+static const unsigned long LIMITE_ENVIO_MS = 15000;
+
+static bool envioPodeContinuar(WebServer& servidor, unsigned long inicio) {
+  return servidor.client().connected() && millis() - inicio < LIMITE_ENVIO_MS;
+}
+
+// Envia um dia como linhas "AAAA-MM-DD HH:MM,temp,umid,qualidade".
+// Retorna false se o envio foi interrompido.
+static bool enviarDia(WebServer& servidor, time_t quando, unsigned long inicio) {
   File f = LittleFS.open(caminhoDoDia(quando), FILE_READ);
-  if (!f) return;
+  if (!f) return true;
 
   struct tm t = horaLocal(quando);
   char data[12];
@@ -155,21 +167,35 @@ static void enviarDia(WebServer& servidor, time_t quando) {
     if (linha.length() == 0) continue;
     bloco += data + linha + "\n";
     if (bloco.length() > 1024) {  // envia em blocos para economizar memoria
+      if (!envioPodeContinuar(servidor, inicio)) {
+        f.close();
+        return false;
+      }
       servidor.sendContent(bloco);
       bloco = "";
     }
   }
-  if (bloco.length() > 0) servidor.sendContent(bloco);
   f.close();
+  if (bloco.length() > 0) {
+    if (!envioPodeContinuar(servidor, inicio)) return false;
+    servidor.sendContent(bloco);
+  }
+  return true;
 }
 
 void rotaHistorico(WebServer& servidor) {
+  unsigned long inicio = millis();
   servidor.setContentLength(CONTENT_LENGTH_UNKNOWN);
   servidor.send(200, "text/csv", "");
   if (relogioOk()) {
     time_t agora = time(nullptr);
-    enviarDia(servidor, agora - 86400);  // ontem
-    enviarDia(servidor, agora);          // hoje
+    bool ok = enviarDia(servidor, agora - 86400, inicio) &&  // ontem
+              enviarDia(servidor, agora, inicio);            // hoje
+    if (!ok) {
+      Serial.println("# envio do historico interrompido (cliente lento)");
+      servidor.client().stop();
+      return;
+    }
   }
   servidor.sendContent("");  // fim da resposta
 }
