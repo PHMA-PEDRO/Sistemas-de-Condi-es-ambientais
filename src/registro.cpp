@@ -141,66 +141,65 @@ void acumularLeitura(float temperatura, float umidade, const char* qualidade) {
   if (strcmp(qualidade, "ok") != 0) qualidadeMinuto = qualidade;
 }
 
-// Limite para enviar o historico: um navegador lento ou travado nao pode
-// prender o ESP32 (pararia as leituras e acionaria o watchdog).
-static const unsigned long LIMITE_ENVIO_MS = 15000;
+// Estado do envio do historico: o servidor pede pedacos e a funcao abaixo
+// vai lendo os arquivos (ontem, depois hoje) conforme o navegador consome.
+struct EnvioHistorico {
+  time_t dias[2];
+  int proximoDia = 0;
+  File arquivo;
+  char prefixo[12] = "";  // "AAAA-MM-DD "
+  String pendente;        // parte da linha que ainda nao coube no buffer
+};
 
-static bool envioPodeContinuar(WebServer& servidor, unsigned long inicio) {
-  return servidor.client().connected() && millis() - inicio < LIMITE_ENVIO_MS;
-}
-
-// Envia um dia como linhas "AAAA-MM-DD HH:MM,temp,umid,qualidade".
-// Retorna false se o envio foi interrompido.
-static bool enviarDia(WebServer& servidor, time_t quando, unsigned long inicio) {
-  File f = LittleFS.open(caminhoDoDia(quando), FILE_READ);
-  if (!f) return true;
-
-  struct tm t = horaLocal(quando);
-  char data[12];
-  strftime(data, sizeof data, "%Y-%m-%d ", &t);
-
-  f.readStringUntil('\n');  // pula o cabecalho
-  String bloco;
-  while (f.available()) {
-    String linha = f.readStringUntil('\n');
+// Prepara a proxima linha "AAAA-MM-DD HH:MM,temp,umid,qualidade" em e.pendente.
+// Retorna false quando nao ha mais nada.
+static bool proximaLinha(EnvioHistorico& e) {
+  while (true) {
+    if (!e.arquivo) {
+      if (e.proximoDia >= 2) return false;
+      time_t dia = e.dias[e.proximoDia++];
+      e.arquivo = LittleFS.open(caminhoDoDia(dia), FILE_READ);
+      if (!e.arquivo) continue;
+      struct tm t = horaLocal(dia);
+      strftime(e.prefixo, sizeof e.prefixo, "%Y-%m-%d ", &t);
+      e.arquivo.readStringUntil('\n');  // pula o cabecalho
+      continue;
+    }
+    if (!e.arquivo.available()) {
+      e.arquivo.close();
+      continue;
+    }
+    String linha = e.arquivo.readStringUntil('\n');
     linha.trim();
     if (linha.length() == 0) continue;
-    bloco += data + linha + "\n";
-    if (bloco.length() > 1024) {  // envia em blocos para economizar memoria
-      if (!envioPodeContinuar(servidor, inicio)) {
-        f.close();
-        return false;
+    e.pendente = String(e.prefixo) + linha + "\n";
+    return true;
+  }
+}
+
+void rotaHistorico(AsyncWebServerRequest* req) {
+  auto envio = std::make_shared<EnvioHistorico>();
+  time_t agora = time(nullptr);
+  envio->dias[0] = agora - 86400;  // ontem
+  envio->dias[1] = agora;          // hoje
+  if (!relogioOk()) envio->proximoDia = 2;  // sem relogio: resposta vazia
+
+  AsyncWebServerResponse* resp = req->beginChunkedResponse("text/csv",
+    [envio](uint8_t* buffer, size_t maxLen, size_t) -> size_t {
+      size_t escritos = 0;
+      while (escritos < maxLen) {
+        if (envio->pendente.length() == 0 && !proximaLinha(*envio)) break;
+        size_t n = std::min(maxLen - escritos, (size_t)envio->pendente.length());
+        memcpy(buffer + escritos, envio->pendente.c_str(), n);
+        envio->pendente.remove(0, n);
+        escritos += n;
       }
-      servidor.sendContent(bloco);
-      bloco = "";
-    }
-  }
-  f.close();
-  if (bloco.length() > 0) {
-    if (!envioPodeContinuar(servidor, inicio)) return false;
-    servidor.sendContent(bloco);
-  }
-  return true;
+      return escritos;  // 0 = fim da resposta
+    });
+  req->send(resp);
 }
 
-void rotaHistorico(WebServer& servidor) {
-  unsigned long inicio = millis();
-  servidor.setContentLength(CONTENT_LENGTH_UNKNOWN);
-  servidor.send(200, "text/csv", "");
-  if (relogioOk()) {
-    time_t agora = time(nullptr);
-    bool ok = enviarDia(servidor, agora - 86400, inicio) &&  // ontem
-              enviarDia(servidor, agora, inicio);            // hoje
-    if (!ok) {
-      Serial.println("# envio do historico interrompido (cliente lento)");
-      servidor.client().stop();
-      return;
-    }
-  }
-  servidor.sendContent("");  // fim da resposta
-}
-
-void rotaArquivos(WebServer& servidor) {
+void rotaArquivos(AsyncWebServerRequest* req) {
   String json = "[";
   std::vector<String> dias = listarDias();
   for (size_t i = 0; i < dias.size(); i++) {
@@ -208,11 +207,11 @@ void rotaArquivos(WebServer& servidor) {
     json += "\"" + dias[i] + "\"";
   }
   json += "]";
-  servidor.send(200, "application/json", json);
+  req->send(200, "application/json", json);
 }
 
-void rotaCsv(WebServer& servidor) {
-  String dia = servidor.arg("d");
+void rotaCsv(AsyncWebServerRequest* req) {
+  String dia = req->hasParam("d") ? req->getParam("d")->value() : "";
 
   // Aceita so o formato AAAA-MM-DD (impede acessar outros arquivos)
   bool valido = dia.length() == 10;
@@ -221,16 +220,16 @@ void rotaCsv(WebServer& servidor) {
     valido = (i == 4 || i == 7) ? c == '-' : isDigit(c);
   }
   if (!valido) {
-    servidor.send(400, "text/plain", "dia invalido");
+    req->send(400, "text/plain", "dia invalido");
     return;
   }
 
-  File f = LittleFS.open(String(PASTA) + "/" + dia + ".csv", FILE_READ);
-  if (!f) {
-    servidor.send(404, "text/plain", "dia sem registro");
+  String caminho = String(PASTA) + "/" + dia + ".csv";
+  if (!LittleFS.exists(caminho)) {
+    req->send(404, "text/plain", "dia sem registro");
     return;
   }
-  servidor.sendHeader("Content-Disposition", "attachment; filename=quarto_" + dia + ".csv");
-  servidor.streamFile(f, "text/csv");
-  f.close();
+  AsyncWebServerResponse* resp = req->beginResponse(LittleFS, caminho, "text/csv");
+  resp->addHeader("Content-Disposition", "attachment; filename=quarto_" + dia + ".csv");
+  req->send(resp);
 }

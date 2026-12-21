@@ -1,9 +1,10 @@
 #include <Arduino.h>
 #include <WiFi.h>
-#include <WebServer.h>
+#include <ESPAsyncWebServer.h>
 #include <ArduinoOTA.h>
 #include <DHT.h>
 #include <esp_task_wdt.h>
+#include <mutex>
 
 #include "secrets.h"   // WIFI_SSID e WIFI_SENHA
 #include "config.h"    // pinos, limites, filtro e calibracao
@@ -13,7 +14,17 @@
 const int TAM_HIST = 120;  // 120 leituras x 5 s = 10 min
 
 DHT dht(DHTPIN, DHTTYPE);
-WebServer servidor(80);  // porta 80 = padrao HTTP
+
+// Servidor assincrono: atende varias conexoes ao mesmo tempo em uma tarefa
+// propria, sem bloquear o loop. (O WebServer comum atendia uma por vez e
+// travava 5 s em cada conexao ociosa aberta pelo navegador.)
+AsyncWebServer servidor(80);  // porta 80 = padrao HTTP
+
+// JSON de /dados, montado no loop e lido pela tarefa do servidor.
+// A trava impede ler o texto enquanto ele esta sendo trocado.
+std::mutex travaDados;
+String jsonDados = "{\"ok\":false}";
+
 unsigned long ultimaLeitura = 0;
 unsigned long proximaLeituraMs = INTERVALO_MS;
 
@@ -133,14 +144,9 @@ void lerSensor() {
   Serial.println(" dBm");
 }
 
-// GET /  -> envia a pagina do dashboard
-void rotaPagina() {
-  servidor.send_P(200, "text/html", PAGINA_HTML);
-}
-
-// GET /dados -> envia leitura atual + historico em JSON
+// Monta o JSON de GET /dados: leitura atual + historico de 10 min
 // Formato: {"ok":true,"q":"ok","t":30.4,"u":59.0,"s":120,"hist":[[s,t,u],...]}
-void rotaDados() {
+void atualizarJsonDados() {
   String json = "{\"ok\":";
   json += isnan(tempAtual) ? "false" : "true";
   json += ",\"q\":\"" + String(qualidade) + "\"";
@@ -155,7 +161,9 @@ void rotaDados() {
     json += "[" + String(histTempo[pos]) + "," + String(histTemp[pos], 1) + "," + String(histUmid[pos], 1) + "]";
   }
   json += "]}";
-  servidor.send(200, "application/json", json);
+
+  std::lock_guard<std::mutex> trava(travaDados);
+  jsonDados = json;
 }
 
 // Mostra o motivo quando o roteador derruba/recusa a conexao.
@@ -258,11 +266,18 @@ void setup() {
 
   iniciarRegistro();
 
-  servidor.on("/", rotaPagina);
-  servidor.on("/dados", rotaDados);
-  servidor.on("/historico", []() { rotaHistorico(servidor); });
-  servidor.on("/arquivos", []() { rotaArquivos(servidor); });
-  servidor.on("/csv", []() { rotaCsv(servidor); });
+  atualizarJsonDados();
+
+  servidor.on("/", HTTP_GET, [](AsyncWebServerRequest* req) {
+    req->send(200, "text/html", PAGINA_HTML);
+  });
+  servidor.on("/dados", HTTP_GET, [](AsyncWebServerRequest* req) {
+    std::lock_guard<std::mutex> trava(travaDados);
+    req->send(200, "application/json", jsonDados);
+  });
+  servidor.on("/historico", HTTP_GET, rotaHistorico);
+  servidor.on("/arquivos", HTTP_GET, rotaArquivos);
+  servidor.on("/csv", HTTP_GET, rotaCsv);
   servidor.begin();
 
   // Watchdog: se o loop travar por WATCHDOG_SEGUNDOS, o ESP32 reinicia sozinho
@@ -275,13 +290,14 @@ void setup() {
 
 void loop() {
   esp_task_wdt_reset();     // avisa o watchdog que o loop esta vivo
-  servidor.handleClient();  // atende quem abriu a pagina
   ArduinoOTA.handle();      // atende pedidos de gravacao pelo Wi-Fi
+  // (as paginas sao atendidas pelo servidor assincrono, fora do loop)
 
   if (millis() - ultimaLeitura < proximaLeituraMs) return;
   ultimaLeitura = millis();
   verificarMinuto();  // se o minuto virou, grava a media no arquivo do dia
   lerSensor();
+  atualizarJsonDados();
 
   verificarWiFi();
 }
