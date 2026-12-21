@@ -3,9 +3,11 @@
 #include <WebServer.h>
 #include <ArduinoOTA.h>
 #include <DHT.h>
+#include <esp_task_wdt.h>
 
 #include "secrets.h"   // WIFI_SSID e WIFI_SENHA
 #include "config.h"    // pinos, limites, filtro e calibracao
+#include "registro.h"  // relogio e arquivos CSV diarios
 #include "pagina.h"    // HTML do dashboard
 
 const int TAM_HIST = 120;  // 120 leituras x 5 s = 10 min
@@ -111,6 +113,7 @@ void lerSensor() {
   umidAtual = umidade;
   unsigned long s = millis() / 1000;
   guardarNoHistorico(s, temperatura, umidade);
+  acumularLeitura(temperatura, umidade, qualidade);
 
   // CSV: tempo, valor final, valor bruto do sensor, qualidade
   Serial.print(s);
@@ -141,6 +144,7 @@ void rotaDados() {
   String json = "{\"ok\":";
   json += isnan(tempAtual) ? "false" : "true";
   json += ",\"q\":\"" + String(qualidade) + "\"";
+  json += ",\"hora\":\"" + horaAtual() + "\"";
   json += ",\"t\":" + String(isnan(tempAtual) ? 0 : tempAtual, 1);
   json += ",\"u\":" + String(isnan(umidAtual) ? 0 : umidAtual, 1);
   json += ",\"s\":" + String(millis() / 1000);
@@ -243,6 +247,7 @@ void setup() {
   ArduinoOTA.setHostname("ambiente");
   ArduinoOTA.setPassword(OTA_SENHA);
   ArduinoOTA.onStart([]() { Serial.println("# OTA: recebendo codigo novo..."); });
+  ArduinoOTA.onProgress([](unsigned int, unsigned int) { esp_task_wdt_reset(); });  // gravacao longa nao dispara o watchdog
   ArduinoOTA.onEnd([]() { Serial.println("# OTA: concluido, reiniciando"); });
   ArduinoOTA.onError([](ota_error_t erro) {
     Serial.print("# OTA: erro ");
@@ -251,20 +256,31 @@ void setup() {
   ArduinoOTA.begin();
   Serial.println("# ou abra: http://ambiente.local");
 
+  iniciarRegistro();
+
   servidor.on("/", rotaPagina);
   servidor.on("/dados", rotaDados);
+  servidor.on("/historico", []() { rotaHistorico(servidor); });
+  servidor.on("/arquivos", []() { rotaArquivos(servidor); });
+  servidor.on("/csv", []() { rotaCsv(servidor); });
   servidor.begin();
+
+  // Watchdog: se o loop travar por WATCHDOG_SEGUNDOS, o ESP32 reinicia sozinho
+  esp_task_wdt_init(WATCHDOG_SEGUNDOS, true);
+  esp_task_wdt_add(NULL);
 
   delay(2000); // sensor precisa ~2 s para estabilizar
   Serial.println("tempo_s,temperatura_C,umidade_pct,temp_bruta,umid_bruta,qualidade");
 }
 
 void loop() {
+  esp_task_wdt_reset();     // avisa o watchdog que o loop esta vivo
   servidor.handleClient();  // atende quem abriu a pagina
   ArduinoOTA.handle();      // atende pedidos de gravacao pelo Wi-Fi
 
   if (millis() - ultimaLeitura < proximaLeituraMs) return;
   ultimaLeitura = millis();
+  verificarMinuto();  // se o minuto virou, grava a media no arquivo do dia
   lerSensor();
 
   verificarWiFi();

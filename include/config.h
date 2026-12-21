@@ -21,6 +21,15 @@ const unsigned long REPETIR_FALHA_MS = 2000; // apos falha, tentar de novo em 2 
 const int JANELA_MEDIANA = 5;                // mediana das ultimas 5 leituras
 const int FALHAS_PARA_ERRO = 5;              // falhas seguidas ate marcar erro
 
+// ---------------- Registro 24/7 ----------------
+// Fuso horario no formato POSIX. Brasilia: UTC-3, sem horario de verao.
+#define FUSO_HORARIO "<-03>3"
+// Um arquivo CSV por dia, com a media de cada minuto (~35 KB/dia).
+// Ao passar deste numero de dias, o arquivo mais antigo e apagado.
+const int DIAS_GUARDADOS = 30;
+// Se a placa travar por mais que isso, o watchdog a reinicia sozinho.
+const int WATCHDOG_SEGUNDOS = 60;
+
 // ---------------- Calibracao ----------------
 // Correcao linear:  valor_corrigido = valor_lido * GANHO + OFFSET
 // Sem calibracao: GANHO = 1.0 e OFFSET = 0.0
