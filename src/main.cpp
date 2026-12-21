@@ -170,7 +170,8 @@ void conectarWiFi() {
   delay(100);
   WiFi.setSleep(false);         // radio sempre ativo: conexao mais estavel
   WiFi.setAutoReconnect(false); // reconexao controlada por verificarWiFi()
-  WiFi.setTxPower(WIFI_POWER_15dBm);  // menos pico de corrente: sem isso esta placa nao autentica
+  // Potencia do radio no maximo (padrao). Se a placa estiver alimentada pela
+  // USB do PC e nao autenticar, reduza: WiFi.setTxPower(WIFI_POWER_15dBm);
 
   // Tenta ate 5 vezes, 8 s cada
   for (int tentativa = 1; tentativa <= 5 && WiFi.status() != WL_CONNECTED; tentativa++) {
