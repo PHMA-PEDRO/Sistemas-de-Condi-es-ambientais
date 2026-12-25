@@ -1,15 +1,24 @@
-# Sistemas de Condições Ambientais
+# Estação de temperatura e umidade com ESP32
 
-Registrador de temperatura e umidade com ESP32 e sensor DHT11, com dashboard web acessível pela rede local.
+Projeto pessoal que monitora o meu quarto 24 horas por dia. Um ESP32 lê o sensor DHT11, guarda o histórico na própria placa e mostra tudo em um painel web, acessível pelo celular ou computador na rede de casa.
 
-## Funcionalidades
+![Painel com temperatura, umidade e os gráficos dos últimos 10 minutos e das últimas 24 horas](docs/painel.png)
 
-- Leitura a cada 5 s com filtro de mediana, descarte de valores impossíveis e nova tentativa em caso de falha
-- Calibração linear configurável (ganho e offset) para temperatura e umidade
-- Dashboard web com valores atuais, mínimo/máximo e gráfico dos últimos 10 minutos
-- Avisos de qualidade: fora da faixa do sensor, condensação e falha do sensor
-- Reconexão automática do Wi-Fi e reinício após 10 min sem rede
-- Atualização do firmware pelo Wi-Fi (OTA), protegida por senha
+*Painel em uso, com a placa ligada há mais de 31 horas e as últimas 24 horas registradas.*
+
+## O que ele faz
+
+- **Mede a cada 5 segundos**, com filtro de mediana e descarte de valores impossíveis
+- **Mostra no painel** os valores atuais, o mínimo e o máximo, e os gráficos de 10 minutos e de 24 horas
+- **Guarda até 30 dias** de histórico, com um arquivo CSV por dia e a média de cada minuto
+- **Avisa sobre a qualidade da medição:** fora da faixa do sensor, condensação ou falha
+- **Se recupera sozinho:** reconecta o Wi-Fi e reinicia se a placa travar ou ficar 10 minutos sem rede
+- **Atualiza o programa pelo Wi-Fi** (OTA), com senha
+- **Aceita calibração** de temperatura e umidade (ganho e offset)
+
+## Tecnologias
+
+C++ · ESP32 · PlatformIO · ESPAsyncWebServer · LittleFS · NTP
 
 ## Hardware
 
